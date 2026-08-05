@@ -2,10 +2,16 @@
 
 Dijkstra法による接続コスト評価と、ミニマックス＋αβ枝刈り探索を組み合わせたAIと対戦できる、ツイクスト（Twixt）風の対戦ゲームです。ブラウザだけで動作します。
 
-## 遊び方
+## 今すぐ遊ぶ
 
-1. このリポジトリを `git clone` するか、[twixt.html](./twixt.html) と [twixt-engine.js](./twixt-engine.js) の2ファイルを同じフォルダにダウンロードします。
-2. `twixt.html` をブラウザで直接開きます（サーバー不要）。
+GitHub Pagesで公開中です。ダウンロード不要でブラウザから直接プレイできます。
+
+https://toshiki18.github.io/twixt-dijkstra-ai/
+
+## ローカルで遊ぶ場合
+
+1. このリポジトリを `git clone` するか、[index.html](./index.html) と [twixt-engine.js](./twixt-engine.js) の2ファイルを同じフォルダにダウンロードします。
+2. `index.html` をブラウザで直接開きます（サーバー不要）。
 3. 画面左のパネルで「あなたの色」「先手」「AIの強さ」を選び、「新しい対局を始める」を押します。
 4. 盤面をクリックしてペグを配置します。
 
@@ -27,7 +33,7 @@ Dijkstra法による接続コスト評価と、ミニマックス＋αβ枝刈�
 ## ファイル構成
 
 - `twixt-engine.js` — ゲームロジック本体（盤面管理、リンク生成・交差判定、勝敗判定、Dijkstra評価、ミニマックス+αβ探索AI）。DOMに依存しないため、Node.jsでも読み込んで動作確認できます。
-- `twixt.html` — Canvasを使った盤面描画とUI、`twixt-engine.js` を読み込んで対局を行います。
+- `index.html` — Canvasを使った盤面描画とUI、`twixt-engine.js` を読み込んで対局を行います。
 
 ## 補足
 
