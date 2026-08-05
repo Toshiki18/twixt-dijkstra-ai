@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ツイクスト（Twixt）— Dijkstra最適化AI対戦</title>
+<style>
+  :root {
+    --bg: #1b1f27;
+    --panel: #242a35;
+    --panel-border: #343c4a;
+    --text: #e8ebf0;
+    --text-dim: #9aa4b5;
+    --red: #e05353;
+    --red-dim: #6b2b2b;
+    --blue: #4a90e2;
+    --blue-dim: #274766;
+    --accent: #f0c419;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Hiragino Sans", "Yu Gothic", "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px 12px 60px;
+  }
+  h1 {
+    font-size: 22px;
+    margin: 0 0 4px;
+    font-weight: 600;
+  }
+  .subtitle {
+    color: var(--text-dim);
+    font-size: 13px;
+    margin-bottom: 18px;
+    text-align: center;
+  }
+  .layout {
+    display: flex;
+    gap: 20px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    min-width: 240px;
+  }
+  .panel h2 {
+    font-size: 14px;
+    margin: 0 0 10px;
+    color: var(--text-dim);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .field { margin-bottom: 12px; }
+  .field label {
+    display: block;
+    font-size: 13px;
+    margin-bottom: 4px;
+    color: var(--text-dim);
+  }
+  select, button {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--panel-border);
+    background: #1a1e26;
+    color: var(--text);
+    font-size: 14px;
+  }
+  button {
+    cursor: pointer;
+    background: var(--accent);
+    color: #1a1e26;
+    font-weight: 700;
+    border: none;
+    margin-top: 4px;
+    transition: opacity 0.15s;
+  }
+  button:hover { opacity: 0.88; }
+  button.secondary {
+    background: transparent;
+    color: var(--text);
+    border: 1px solid var(--panel-border);
+    font-weight: 500;
+  }
+  .status {
+    margin-top: 6px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .status .row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+  .dot.R { background: var(--red); }
+  .dot.B { background: var(--blue); }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: #33251f;
+    color: var(--accent);
+  }
+  #board-wrap { position: relative; }
+  canvas {
+    background: #232936;
+    border-radius: 12px;
+    border: 1px solid var(--panel-border);
+    touch-action: none;
+    cursor: pointer;
+  }
+  .msg-banner {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: rgba(20, 23, 30, 0.94);
+    border: 1px solid var(--accent);
+    border-radius: 14px;
+    padding: 22px 36px;
+    text-align: center;
+    font-size: 20px;
+    font-weight: 700;
+    display: none;
+    z-index: 5;
+  }
+  .msg-banner .sub {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--text-dim);
+    margin-top: 6px;
+  }
+  .rules {
+    font-size: 12.5px;
+    color: var(--text-dim);
+    line-height: 1.7;
+    margin-top: 8px;
+  }
+  .rules b { color: var(--text); }
+  .thinking {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent);
+    font-size: 13px;
+  }
+  .spinner {
+    width: 12px; height: 12px;
+    border-radius: 50%;
+    border: 2px solid rgba(240,196,25,0.25);
+    border-top-color: var(--accent);
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<h1>ツイクスト（Twixt）</h1>
+<div class="subtitle">Dijkstra法で接続コストを評価し、ミニマックス＋αβ枝刈りで手を選ぶAIと対戦</div>
+
+<div class="layout">
+  <div class="panel" id="left-panel">
+    <h2>対局設定</h2>
+    <div class="field">
+      <label for="humanColor">あなたの色</label>
+      <select id="humanColor">
+        <option value="R">赤（上下をつなぐ）</option>
+        <option value="B">青（左右をつなぐ）</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="firstPlayer">先手</label>
+      <select id="firstPlayer">
+        <option value="human">あなた</option>
+        <option value="ai">AI</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="difficulty">AIの強さ</label>
+      <select id="difficulty">
+        <option value="1">弱い（1手読み）</option>
+        <option value="2" selected>普通（2手読み・αβ）</option>
+        <option value="3">強い（3手読み・αβ）</option>
+      </select>
+    </div>
+    <button id="newGameBtn">新しい対局を始める</button>
+
+    <h2 style="margin-top:20px;">状況</h2>
+    <div class="status" id="status">
+      <div class="row"><span class="dot R"></span> 赤: 上端 ⇔ 下端 を接続</div>
+      <div class="row"><span class="dot B"></span> 青: 左端 ⇔ 右端 を接続</div>
+    </div>
+    <div id="turnInfo" class="status"></div>
+  </div>
+
+  <div id="board-wrap">
+    <canvas id="board" width="600" height="600"></canvas>
+    <div class="msg-banner" id="banner">
+      <div id="bannerText">—</div>
+      <div class="sub" id="bannerSub"></div>
+    </div>
+  </div>
+
+  <div class="panel" id="right-panel" style="max-width:260px;">
+    <h2>ルール（簡略版）</h2>
+    <div class="rules">
+      ・盤面は12×12。四隅には置けません。<br>
+      ・自分の色のペグを置くと、<b>ナイト移動（将棋の桂馬のような1:2の位置）</b>にある自分のペグへ、他の橋と交差しない限り<b>自動でリンク（橋）</b>がかかります。<br>
+      ・赤は<b>上端の行〜下端の行</b>、青は<b>左端の列〜右端の列</b>を、リンクの連鎖でつなげたら勝利です。<br>
+      ・橋は色を問わずお互いに交差できません。
+    </div>
+    <h2 style="margin-top:16px;">AIについて</h2>
+    <div class="rules">
+      各候補手についてDijkstra法で「接続に必要な残り手数」を両者分計算し、その差を評価値とします。ミニマックス探索（αβ枝刈り付き）でこの評価値が最も有利になる手を選びます。
+    </div>
+  </div>
+</div>
+
+<script src="twixt-engine.js"></script>
+<script>
+(function () {
+  var canvas = document.getElementById('board');
+  var ctx = canvas.getContext('2d');
+  var N = 12;
+  var MARGIN = 42;
+  var SIZE = canvas.width;
+  var STEP = (SIZE - 2 * MARGIN) / (N - 1);
+
+  var game = null;
+  var humanColor = 'R';
+  var aiColor = 'B';
+  var aiDepth = 2;
+  var aiThinking = false;
+  var hoverCell = null;
+
+  var DEPTH_BREADTH = {
+    1: { depth: 1, breadth: [20] },
+    2: { depth: 2, breadth: [12, 8] },
+    3: { depth: 3, breadth: [10, 7, 5] }
+  };
+
+  function cellToPixel(x, y) {
+    return { px: MARGIN + x * STEP, py: MARGIN + y * STEP };
+  }
+
+  function pixelToCell(px, py) {
+    var x = Math.round((px - MARGIN) / STEP);
+    var y = Math.round((py - MARGIN) / STEP);
+    return { x: x, y: y };
+  }
+
+  function colorFor(c) {
+    return c === 'R' ? '#e05353' : '#4a90e2';
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, SIZE, SIZE);
+
+    // Edge bands to show goals
+    var bandW = MARGIN * 0.55;
+    ctx.fillStyle = 'rgba(224,83,83,0.10)';
+    ctx.fillRect(MARGIN - STEP/2, 0, (N-1)*STEP + STEP, bandW);
+    ctx.fillRect(MARGIN - STEP/2, SIZE - bandW, (N-1)*STEP + STEP, bandW);
+    ctx.fillStyle = 'rgba(74,144,226,0.10)';
+    ctx.fillRect(0, MARGIN - STEP/2, bandW, (N-1)*STEP + STEP);
+    ctx.fillRect(SIZE - bandW, MARGIN - STEP/2, bandW, (N-1)*STEP + STEP);
+
+    // Grid dots
+    for (var x = 0; x < N; x++) {
+      for (var y = 0; y < N; y++) {
+        if (Twixt.isCorner(x, y, N)) continue;
+        var p = cellToPixel(x, y);
+        ctx.beginPath();
+        ctx.arc(p.px, p.py, 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#3a4152';
+        ctx.fill();
+      }
+    }
+
+    // Hover highlight
+    if (hoverCell && !aiThinking && game && !game.winner && game.turn === humanColor) {
+      var hx = hoverCell.x, hy = hoverCell.y;
+      if (Twixt.inBounds(hx, hy, N) && !Twixt.isCorner(hx, hy, N) && Twixt.cellOwner(game, hx, hy) === null) {
+        var hp = cellToPixel(hx, hy);
+        ctx.beginPath();
+        ctx.arc(hp.px, hp.py, 9, 0, Math.PI * 2);
+        ctx.strokeStyle = colorFor(humanColor);
+        ctx.globalAlpha = 0.6;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    if (!game) return;
+
+    // Links
+    for (var i = 0; i < game.links.length; i++) {
+      var l = game.links[i];
+      var p1 = cellToPixel(l.x1, l.y1);
+      var p2 = cellToPixel(l.x2, l.y2);
+      ctx.beginPath();
+      ctx.moveTo(p1.px, p1.py);
+      ctx.lineTo(p2.px, p2.py);
+      ctx.strokeStyle = colorFor(l.color);
+      ctx.lineWidth = 3.5;
+      ctx.globalAlpha = 0.85;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Pegs
+    for (var x2 = 0; x2 < N; x2++) {
+      for (var y2 = 0; y2 < N; y2++) {
+        var owner = Twixt.cellOwner(game, x2, y2);
+        if (!owner) continue;
+        var pp = cellToPixel(x2, y2);
+        ctx.beginPath();
+        ctx.arc(pp.px, pp.py, 8, 0, Math.PI * 2);
+        ctx.fillStyle = colorFor(owner);
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.stroke();
+      }
+    }
+
+    // Last move marker
+    if (game.lastMove) {
+      var lp = cellToPixel(game.lastMove.x, game.lastMove.y);
+      ctx.beginPath();
+      ctx.arc(lp.px, lp.py, 12, 0, Math.PI * 2);
+      ctx.strokeStyle = '#f0c419';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  function updateStatus() {
+    var turnInfo = document.getElementById('turnInfo');
+    if (!game) { turnInfo.innerHTML = ''; return; }
+    if (game.winner) {
+      var winnerIsHuman = game.winner === humanColor;
+      turnInfo.innerHTML =
+        '<div class="row"><span class="badge">終局</span> ' +
+        (game.winner === 'R' ? '赤' : '青') + 'の勝ち（' + (winnerIsHuman ? 'あなた' : 'AI') + '）</div>';
+      return;
+    }
+    var isHumanTurn = game.turn === humanColor;
+    var html = '<div class="row"><span class="dot ' + game.turn + '"></span> ' +
+      (game.turn === 'R' ? '赤' : '青') + 'の番（' + (isHumanTurn ? 'あなた' : 'AI') + '）</div>';
+    if (aiThinking) {
+      html += '<div class="thinking"><span class="spinner"></span> AI思考中…</div>';
+    }
+    turnInfo.innerHTML = html;
+  }
+
+  function showBanner(text, sub) {
+    var b = document.getElementById('banner');
+    document.getElementById('bannerText').textContent = text;
+    document.getElementById('bannerSub').textContent = sub || '';
+    b.style.display = 'block';
+  }
+  function hideBanner() {
+    document.getElementById('banner').style.display = 'none';
+  }
+
+  function maybeTriggerAI() {
+    if (!game || game.winner) return;
+    if (game.turn !== aiColor) return;
+    aiThinking = true;
+    updateStatus();
+    setTimeout(function () {
+      var cfg = DEPTH_BREADTH[aiDepth];
+      var mv = Twixt.getAIMove(game, aiColor, cfg.depth, cfg.breadth);
+      if (mv) {
+        Twixt.placeMove(game, mv.x, mv.y, aiColor);
+      }
+      aiThinking = false;
+      draw();
+      updateStatus();
+      if (game.winner) {
+        var humanWon = game.winner === humanColor;
+        showBanner(humanWon ? 'あなたの勝ちです！' : 'AIの勝ちです', '新しい対局を始めるにはボタンを押してください');
+      }
+    }, 60); // small delay so the "thinking" UI paints before the (synchronous) search runs
+  }
+
+  function handleClick(evt) {
+    if (!game || game.winner || aiThinking) return;
+    if (game.turn !== humanColor) return;
+    var rect = canvas.getBoundingClientRect();
+    var px = (evt.clientX - rect.left) * (canvas.width / rect.width);
+    var py = (evt.clientY - rect.top) * (canvas.height / rect.height);
+    var cell = pixelToCell(px, py);
+    var cp = cellToPixel(cell.x, cell.y);
+    var dist = Math.hypot(cp.px - px, cp.py - py);
+    if (dist > STEP * 0.42) return; // click too far from any grid point
+    if (!Twixt.isLegalMove(game, cell.x, cell.y, humanColor)) return;
+    Twixt.placeMove(game, cell.x, cell.y, humanColor);
+    draw();
+    updateStatus();
+    if (game.winner) {
+      var humanWon = game.winner === humanColor;
+      showBanner(humanWon ? 'あなたの勝ちです！' : 'AIの勝ちです', '新しい対局を始めるにはボタンを押してください');
+      return;
+    }
+    maybeTriggerAI();
+  }
+
+  canvas.addEventListener('click', handleClick);
+  canvas.addEventListener('mousemove', function (evt) {
+    var rect = canvas.getBoundingClientRect();
+    var px = (evt.clientX - rect.left) * (canvas.width / rect.width);
+    var py = (evt.clientY - rect.top) * (canvas.height / rect.height);
+    hoverCell = pixelToCell(px, py);
+    draw();
+  });
+  canvas.addEventListener('mouseleave', function () { hoverCell = null; draw(); });
+
+  function startNewGame() {
+    humanColor = document.getElementById('humanColor').value;
+    aiColor = Twixt.other(humanColor);
+    aiDepth = parseInt(document.getElementById('difficulty').value, 10);
+    var firstPlayer = document.getElementById('firstPlayer').value;
+    var firstColor = firstPlayer === 'human' ? humanColor : aiColor;
+    game = Twixt.createGame(N, firstColor);
+    aiThinking = false;
+    hideBanner();
+    draw();
+    updateStatus();
+    maybeTriggerAI();
+  }
+
+  document.getElementById('newGameBtn').addEventListener('click', startNewGame);
+
+  startNewGame();
+})();
+</script>
+</body>
+</html>
