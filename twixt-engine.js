@@ -110,7 +110,87 @@
     return false;
   }
 
-  function candidateLinksFor(game, x, y, color) {
+// --- "Setup" (kihonkei) recognition ---------------------------------
+    // In real Twixt strategy, two pegs that are NOT a direct knight's move
+    // apart can still be tactically "pre-connected": if their offset equals
+    // the sum of two knight vectors a+b, then playing a peg at the empty
+    // intermediate cell links them both at once. Because the 8 knight
+    // vectors form a Sidon set (all pairwise sums are distinct), each such
+    // offset has *exactly one* unordered decomposition {a,b} - but that
+    // decomposition yields two different intermediate cells (P+a and P+b)
+    // whenever a != b. That is exactly the "2 connecting spots" property
+    // described for setups like oogeima/naname-niken/ikken-biraki/kosumi:
+    // blocking one spot still leaves the other open. When a == b (e.g. two
+    // knight-hops in the same direction, the "sanken-biraki/beam" shape)
+    // there is only a single connecting spot, which is why that shape is
+    // long-reaching but fragile once cut.
+    //
+    // OFFSET_DECOMP maps "dx,dy" -> array of 1 or 2 intermediate offsets.
+    var OFFSET_DECOMP = (function () {
+          var map = {};
+          for (var i = 0; i < KNIGHT_OFFSETS.length; i++) {
+                  for (var j = 0; j < KNIGHT_OFFSETS.length; j++) {
+                            var a = KNIGHT_OFFSETS[i], b = KNIGHT_OFFSETS[j];
+                            var dx = a[0] + b[0], dy = a[1] + b[1];
+                            if (dx === 0 && dy === 0) continue;
+                            var key = dx + "," + dy;
+                            if (!map[key]) map[key] = [];
+                            var exists = false;
+                            for (var k = 0; k < map[key].length; k++) {
+                                        if (map[key][k][0] === a[0] && map[key][k][1] === a[1]) { exists = true; break; }
+                            }
+                            if (!exists) map[key].push(a);
+                  }
+          }
+          return map;
+    })();
+  
+    // Given two pegs at (x1,y1) and (x2,y2), return the empty, in-bounds,
+    // non-corner intermediate cell(s) that would link them both if played.
+    function setupCellsForPair(game, x1, y1, x2, y2) {
+          var dx = x2 - x1, dy = y2 - y1;
+          var decs = OFFSET_DECOMP[dx + "," + dy];
+          if (!decs) return [];
+          var out = [];
+          for (var i = 0; i < decs.length; i++) {
+                  var cx = x1 + decs[i][0], cy = y1 + decs[i][1];
+                  if (!inBounds(cx, cy, game.N) || isCorner(cx, cy, game.N)) continue;
+                  if (cellOwner(game, cx, cy) !== null) continue;
+                  out.push([cx, cy]);
+          }
+          return out;
+    }
+  
+    function collectPegs(game, color) {
+          var N = game.N, out = [];
+          for (var x = 0; x < N; x++) {
+                  for (var y = 0; y < N; y++) {
+                            if (cellOwner(game, x, y) === color) out.push([x, y]);
+                  }
+          }
+          return out;
+    }
+  
+    // Sum, over all pairs of `color`'s pegs, of a small bonus for each
+    // still-open setup-connecting cell: +0.4 for a fragile single-spot
+    // "beam" connection, +0.8 for a robust two-spot setup that the
+    // opponent cannot fully block with one move. This rewards the AI for
+    // building (and threatens it for allowing the opponent to build)
+    // these standard Twixt "kihonkei" shapes.
+    function setupBonus(game, color) {
+          var pegs = collectPegs(game, color);
+          var bonus = 0;
+          for (var i = 0; i < pegs.length; i++) {
+                  for (var j = i + 1; j < pegs.length; j++) {
+                            var cells = setupCellsForPair(game, pegs[i][0], pegs[i][1], pegs[j][0], pegs[j][1]);
+                            if (cells.length === 1) bonus += 0.4;
+                            else if (cells.length === 2) bonus += 0.8;
+                  }
+          }
+          return bonus;
+    }
+  
+    function candidateLinksFor(game, x, y, color) {
     var out = [];
     for (var i = 0; i < KNIGHT_OFFSETS.length; i++) {
       var dx = KNIGHT_OFFSETS[i][0], dy = KNIGHT_OFFSETS[i][1];
@@ -271,7 +351,15 @@
     return minEnd; // may be Infinity if fully blocked
   }
 
-  function evaluate(game, aiColor) {
+  // Secondary weight for the setup-shape bonus relative to the primary
+    // Dijkstra connection-cost difference (which is expressed in whole
+    // "pegs needed" units). Kept small so it mainly breaks ties between
+    // moves of similar connection value, nudging the AI toward building
+    // robust setups and contesting the opponent's, without overriding a
+    // genuine shortest-path advantage.
+    var SETUP_WEIGHT = 0.08;
+  
+    function evaluate(game, aiColor) {
     if (game.winner === aiColor) return 1000000;
     if (game.winner === other(aiColor)) return -1000000;
     var oppColor = other(aiColor);
@@ -281,7 +369,8 @@
     if (myCost === Infinity && oppCost === Infinity) return 0;
     if (myCost === Infinity) return -big;
     if (oppCost === Infinity) return big;
-    return oppCost - myCost;
+    var setupDiff = setupBonus(game, aiColor) - setupBonus(game, oppColor);
+            return (oppCost - myCost) + setupDiff * SETUP_WEIGHT;
   }
 
   // --- Candidate move generation (bounded branching for search) ---
@@ -315,7 +404,25 @@
         }
       }
     }
-    if (limit && out.length > limit) {
+    // Also make sure tactically important "setup" cells (see
+        // setupCellsForPair above) are always considered as candidates, even
+        // if they fall outside the RADIUS box - these can matter for either
+        // completing the mover's own setups or for contesting the
+        // opponent's, regardless of raw distance.
+        [color, other(color)].forEach(function (c) {
+                var pegs = collectPegs(game, c);
+                for (var pi = 0; pi < pegs.length; pi++) {
+                          for (var pj = pi + 1; pj < pegs.length; pj++) {
+                                      var cells = setupCellsForPair(game, pegs[pi][0], pegs[pi][1], pegs[pj][0], pegs[pj][1]);
+                                      for (var ci = 0; ci < cells.length; ci++) {
+                                                    var cx = cells[ci][0], cy = cells[ci][1];
+                                                    var ck = cx + "," + cy;
+                                                    if (!seen[ck]) { seen[ck] = true; out.push([cx, cy]); }
+                                      }
+                          }
+                }
+        });
+        if (limit && out.length > limit) {
       // Order by quick single-move eval (from mover's perspective), keep best `limit`.
       var scored = out.map(function (c) {
         var g2 = cloneGame(game);
@@ -410,6 +517,8 @@
     placeMove: placeMove,
     checkWin: checkWin,
     computeConnectionCost: computeConnectionCost,
+    setupCellsForPair: setupCellsForPair,
+    setupBonus: setupBonus,
     evaluate: evaluate,
     getCandidateMoves: getCandidateMoves,
     minimax: minimax,
