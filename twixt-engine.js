@@ -280,77 +280,122 @@
     return { ok: true, newLinks: newLinks };
   }
 
-  // --- Dijkstra-based connection-cost evaluation ---
-  // Returns the minimum number of *additional* pegs needed to complete
-  // a connection between the player's two edges, treating existing own
-  // pegs as free (cost 0), empty cells as cost 1, and opponent pegs (or
-  // crossing-blocked links) as impassable. This mirrors the "virtual
-  // connection" heuristic used by strong Twixt-playing programs.
-  function computeConnectionCost(game, color) {
-    var N = game.N;
-    function cost(x, y) {
-      var owner = cellOwner(game, x, y);
-      if (owner === color) return 0;
-      if (owner === null) return 1;
-      return Infinity; // occupied by opponent
+    // --- Dijkstra-based connection-cost evaluation ---
+    // Shared Dijkstra core: computes, for `color`, the minimum "pegs
+    // needed" cost to *occupy* every cell on the board, starting from one
+    // edge (the color's start edge, or its end edge when useEndEdge is
+    // true). Existing own pegs cost 0, empty cells cost 1, opponent pegs
+    // (or a link that would cross an existing one) are impassable. This
+    // mirrors the "virtual connection" heuristic used by strong
+    // Twixt-playing programs. Run once from each edge, the two resulting
+    // distance tables let us find not just the overall shortest-path cost
+    // (see computeConnectionCost) but also exactly which cells any
+    // shortest path must pass through (see getCriticalCells below).
+    function dijkstraFrom(game, color, useEndEdge) {
+          var N = game.N;
+          function cost(x, y) {
+                  var owner = cellOwner(game, x, y);
+                  if (owner === color) return 0;
+                  if (owner === null) return 1;
+                  return Infinity; // occupied by opponent
+          }
+          function traversable(x, y) {
+                  return inBounds(x, y, N) && !isCorner(x, y, N) && cost(x, y) !== Infinity;
+          }
+
+          // Dijkstra over cells; dist[] = min accumulated cost to *occupy* that cell.
+          var dist = new Array(N * N).fill(Infinity);
+          // Simple binary-heap-free Dijkstra (board is small, O(N^2) nodes ~140).
+          var visited = new Array(N * N).fill(false);
+
+          var startCells = [];
+          for (var x = 0; x < N; x++) {
+                  for (var y = 0; y < N; y++) {
+                            if (!traversable(x, y)) continue;
+                            var onEdge = useEndEdge
+                              ? ((color === "R" && y === N - 1) || (color === "B" && x === N - 1))
+                                        : ((color === "R" && y === 0) || (color === "B" && x === 0));
+                            if (onEdge) startCells.push([x, y]);
+                  }
+          }
+          startCells.forEach(function (c) {
+                  var i = idx(c[0], c[1], N);
+                  dist[i] = cost(c[0], c[1]);
+          });
+
+          for (var iter = 0; iter < N * N; iter++) {
+                  // pick unvisited node with smallest dist
+                  var u = -1, best = Infinity;
+                  for (var i2 = 0; i2 < N * N; i2++) {
+                            if (!visited[i2] && dist[i2] < best) { best = dist[i2]; u = i2; }
+                  }
+                  if (u === -1) break;
+                  visited[u] = true;
+                  var ux = u % N, uy = Math.floor(u / N);
+                  if (!traversable(ux, uy)) continue;
+
+                  for (var k = 0; k < KNIGHT_OFFSETS.length; k++) {
+                            var vx = ux + KNIGHT_OFFSETS[k][0], vy = uy + KNIGHT_OFFSETS[k][1];
+                            if (!traversable(vx, vy)) continue;
+                            if (wouldCross(game, ux, uy, vx, vy)) continue; // future link would be blocked
+                            var vIdx = idx(vx, vy, N);
+                            var nd = dist[u] + cost(vx, vy);
+                            if (nd < dist[vIdx]) dist[vIdx] = nd;
+                  }
+          }
+          return dist;
     }
-    function traversable(x, y) {
-      return inBounds(x, y, N) && !isCorner(x, y, N) && cost(x, y) !== Infinity;
+
+    // Returns the minimum number of *additional* pegs `color` needs to
+    // complete a connection between its two edges (may be Infinity if
+    // fully blocked).
+    function computeConnectionCost(game, color) {
+          var N = game.N;
+          var dist = dijkstraFrom(game, color, false);
+          var minEnd = Infinity;
+          for (var x2 = 0; x2 < N; x2++) {
+                  for (var y2 = 0; y2 < N; y2++) {
+                            var onEndEdge = (color === "R" && y2 === N - 1) || (color === "B" && x2 === N - 1);
+                            if (!onEndEdge) continue;
+                            var d = dist[idx(x2, y2, N)];
+                            if (d < minEnd) minEnd = d;
+                  }
+          }
+          return minEnd; // may be Infinity if fully blocked
     }
 
-    // Dijkstra over cells; dist[] = min accumulated cost to *occupy* that cell.
-    var dist = new Array(N * N).fill(Infinity);
-    // Simple binary-heap-free Dijkstra (board is small, O(N^2) nodes ~140).
-    var visited = new Array(N * N).fill(false);
-
-    var startCells = [];
-    for (var x = 0; x < N; x++) {
-      for (var y = 0; y < N; y++) {
-        if (!traversable(x, y)) continue;
-        var onStartEdge = (color === "R" && y === 0) || (color === "B" && x === 0);
-        if (onStartEdge) startCells.push([x, y]);
-      }
+    // --- Blocking / defense: find the opponent's chokepoints -----------
+    // Runs Dijkstra from BOTH edges for `color` and combines the two
+    // distance tables to find every empty cell that lies on at least one
+    // of `color`'s current minimum-cost connection paths: a cell v is on
+    // some shortest path exactly when (cost to reach v from the start
+    // edge) + (cost to reach v from the end edge) - (v's own cost, since
+    // it's counted in both halves) equals the overall shortest-path cost.
+    // These are precisely the cells worth fighting over: if `color` is
+    // the opponent, playing on one of them directly increases the
+    // opponent's connection cost (a genuine block); if `color` is the
+    // mover's own color, leaving one empty is a weakness the opponent can
+    // exploit. Used by getCandidateMoves to make sure the search never
+    // overlooks these cells just because they are far from existing pegs.
+    function getCriticalCells(game, color) {
+          var N = game.N;
+          var minCost = computeConnectionCost(game, color);
+          if (minCost === Infinity) return []; // already fully blocked either way
+          var distS = dijkstraFrom(game, color, false);
+          var distE = dijkstraFrom(game, color, true);
+          var out = [];
+          for (var x = 0; x < N; x++) {
+                  for (var y = 0; y < N; y++) {
+                            if (isCorner(x, y, N)) continue;
+                            if (cellOwner(game, x, y) !== null) continue; // only empty cells are playable
+                            var i = idx(x, y, N);
+                            var ds = distS[i], de = distE[i];
+                            if (ds === Infinity || de === Infinity) continue;
+                            if (ds + de - 1 === minCost) out.push([x, y]);
+                  }
+          }
+          return out;
     }
-    startCells.forEach(function (c) {
-      var i = idx(c[0], c[1], N);
-      dist[i] = cost(c[0], c[1]);
-    });
-
-    for (var iter = 0; iter < N * N; iter++) {
-      // pick unvisited node with smallest dist
-      var u = -1, best = Infinity;
-      for (var i2 = 0; i2 < N * N; i2++) {
-        if (!visited[i2] && dist[i2] < best) { best = dist[i2]; u = i2; }
-      }
-      if (u === -1) break;
-      visited[u] = true;
-      var ux = u % N, uy = Math.floor(u / N);
-      if (!traversable(ux, uy)) continue;
-
-      for (var k = 0; k < KNIGHT_OFFSETS.length; k++) {
-        var vx = ux + KNIGHT_OFFSETS[k][0], vy = uy + KNIGHT_OFFSETS[k][1];
-        if (!traversable(vx, vy)) continue;
-        if (wouldCross(game, ux, uy, vx, vy)) continue; // future link would be blocked
-        var vIdx = idx(vx, vy, N);
-        var nd = dist[u] + cost(vx, vy);
-        if (nd < dist[vIdx]) dist[vIdx] = nd;
-      }
-    }
-
-    var minEnd = Infinity;
-    for (var x2 = 0; x2 < N; x2++) {
-      for (var y2 = 0; y2 < N; y2++) {
-        if (!traversable(x2, y2)) continue;
-        var onEndEdge = (color === "R" && y2 === N - 1) || (color === "B" && x2 === N - 1);
-        if (onEndEdge) {
-          var d = dist[idx(x2, y2, N)];
-          if (d < minEnd) minEnd = d;
-        }
-      }
-    }
-    return minEnd; // may be Infinity if fully blocked
-  }
-
   // Secondary weight for the setup-shape bonus relative to the primary
     // Dijkstra connection-cost difference (which is expressed in whole
     // "pegs needed" units). Kept small so it mainly breaks ties between
@@ -420,6 +465,19 @@
                                                     if (!seen[ck]) { seen[ck] = true; out.push([cx, cy]); }
                                       }
                           }
+                }
+        });
+    // Also always consider both players' current shortest-path
+        // chokepoints (see getCriticalCells): the mover's own, to defend
+        // against being cut, and the opponent's, to block their most
+        // efficient route - regardless of how far those cells are from any
+        // existing peg.
+        [color, other(color)].forEach(function (c) {
+                var crit = getCriticalCells(game, c);
+                for (var cri = 0; cri < crit.length; cri++) {
+                          var crx = crit[cri][0], cry = crit[cri][1];
+                          var crk = crx + "," + cry;
+                          if (!seen[crk]) { seen[crk] = true; out.push([crx, cry]); }
                 }
         });
         if (limit && out.length > limit) {
@@ -517,6 +575,7 @@
     placeMove: placeMove,
     checkWin: checkWin,
     computeConnectionCost: computeConnectionCost,
+    getCriticalCells: getCriticalCells,
     setupCellsForPair: setupCellsForPair,
     setupBonus: setupBonus,
     evaluate: evaluate,
